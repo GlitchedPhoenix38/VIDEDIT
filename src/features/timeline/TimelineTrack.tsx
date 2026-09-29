@@ -1,0 +1,4 @@
+import type { TimelineClip, TimelineTrack as TimelineTrackModel } from '../../entities/editor/types'
+import { Icon } from '../../shared/ui/Icon'
+import { TimelineClipView } from './TimelineClip'
+export function TimelineTrack({ track, selectedClipId, onSelectClip, zoom }: { track: TimelineTrackModel; selectedClipId: string; onSelectClip: (clip: TimelineClip) => void; zoom: number }) { return <div className="timeline-track"><div className="track-label"><Icon name={track.kind === 'video' ? 'video' : 'audio'} size={14} /><strong>{track.label}</strong><span>{track.kind === 'video' ? 'Picture' : 'Dialogue'}</span></div><div className={`track-canvas track-canvas--${track.kind}`}>{track.clips.map(clip => <TimelineClipView key={clip.id} clip={clip} selected={clip.id === selectedClipId} onSelect={onSelectClip} zoom={zoom} />)}</div></div> }

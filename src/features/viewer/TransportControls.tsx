@@ -1,0 +1,2 @@
+import { IconButton } from '../../shared/ui/IconButton'
+export function TransportControls() { return <div className="transport" aria-label="Playback controls"><div className="transport__buttons"><IconButton icon="back" label="Previous frame" /><IconButton icon="play" label="Play" className="transport__play" /><IconButton icon="forward" label="Next frame" /></div><output className="timecode" aria-label="Current timecode">00:00:34:12</output><span className="transport__mode">24 fps</span></div> }

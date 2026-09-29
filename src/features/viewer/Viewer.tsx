@@ -1,0 +1,2 @@
+import { Icon } from '../../shared/ui/Icon'
+export function Viewer() { return <section className="viewer" aria-label="Video viewer"><div className="viewer-frame"><div className="viewer-art" aria-hidden="true"><i className="viewer-art__structure" /><i className="viewer-art__wall" /></div><div className="viewer-safe-frame" /><div className="viewer-status"><span>Sequence 01</span><span>Rec.709</span></div><div className="viewer-caption">Harbour / 04</div><div className="viewer-context"><Icon name="select" size={14} />Selected clip · Arrival</div></div></section> }
