@@ -130,8 +130,16 @@ class FFmpegWasmEngine implements MediaEngine {
         '-print_format', 'json',
         '-o', outputName,
       ])
-      if (exitCode !== 0) throw new Error(`FFprobe exited with code ${exitCode}`)
+      // The current single-threaded WASM core can return its default -1 sentinel
+      // even after successfully writing the JSON (verified in real Chrome).
+      // Require a newly written, complete probe document; reject explicit errors.
+      if (exitCode !== 0 && exitCode !== -1) throw new Error(`FFprobe exited with code ${exitCode}`)
       const probeData = JSON.parse(await ffmpeg.readFile(outputName, 'utf8'))
+      if (!probeData || probeData.error || !Array.isArray(probeData.streams) ||
+          probeData.streams.length === 0 || !probeData.format ||
+          typeof probeData.format.format_name !== 'string' || !probeData.format.format_name) {
+        throw new Error('FFprobe produced no valid media metadata')
+      }
 
       const format = probeData.format
       const streams = probeData.streams.map(this.mapStream.bind(this))

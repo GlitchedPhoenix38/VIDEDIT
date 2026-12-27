@@ -247,7 +247,9 @@ export function AddAudioToVideoWorkflow({ onClose, onMinimize }: AddAudioToVideo
         <input id="add-audio-video-input" type="file" accept="video/*" style={{ display: 'none' }} onChange={e => e.target.files?.[0] && handleVideoSelect(e.target.files[0])} />
       </div>
       {!isInitialized && !initError && <p className="init-status">Initializing media engine...</p>}
-      {initError && <p className="error-text">{initError}</p>}
+      {initError && <p className="error-text" role="alert">{initError}</p>}
+      {error && <p className="error-text" role="alert">{error}</p>}
+      {isInitialized && progress.phase === 'initializing' && <p role="status">{progress.currentOperation}</p>}
     </div>
   )
 
@@ -269,6 +271,8 @@ export function AddAudioToVideoWorkflow({ onClose, onMinimize }: AddAudioToVideo
         <Button onClick={() => document.getElementById('add-audio-audio-input')?.click()}>Choose Audio</Button>
         <input id="add-audio-audio-input" type="file" accept="audio/*" style={{ display: 'none' }} onChange={e => e.target.files?.[0] && handleAudioSelect(e.target.files[0])} />
       </div>
+      {error && <p className="error-text" role="alert">{error}</p>}
+      {progress.phase === 'initializing' && <p role="status">{progress.currentOperation}</p>}
       <div className="action-bar">
         <Button tone="quiet" onClick={handleBackToVideo}>← Change Video</Button>
       </div>

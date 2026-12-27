@@ -9,6 +9,7 @@ const mock = vi.hoisted(() => ({
   listeners: new Set<unknown>(),
   readNames: [] as string[],
   probeExit: 0,
+  probeDocument: undefined as string | undefined,
   execExit: 0,
   whenExec: undefined as (() => void) | undefined,
 }))
@@ -24,7 +25,7 @@ vi.mock('@ffmpeg/ffmpeg', () => ({
     async ffprobe(args: string[]) {
       mock.probeArgs.push(args)
       const output = args[args.indexOf('-o') + 1]
-      mock.files.set(output, JSON.stringify({
+      mock.files.set(output, mock.probeDocument ?? JSON.stringify({
         format: { duration: '2', format_name: 'mp4', size: '100' },
         streams: [
           { index: 0, codec_name: 'h264', duration: '2', width: 160, height: 96 },
@@ -66,7 +67,7 @@ describe('existing Add Audio adapter contract (fake WASM worker)', () => {
   beforeEach(() => {
     mock.probeArgs.length = mock.execArgs.length = mock.readNames.length = 0
     mock.files.clear(); mock.listeners.clear()
-    mock.probeExit = mock.execExit = 0; mock.whenExec = undefined
+    mock.probeExit = mock.execExit = 0; mock.whenExec = undefined; mock.probeDocument = undefined
   })
   afterEach(async () => { await engine.terminate() })
 
@@ -84,6 +85,23 @@ describe('existing Add Audio adapter contract (fake WASM worker)', () => {
     }))
     expect(mock.files.size).toBe(0)
     expect(mock.listeners.size).toBe(0)
+  })
+
+  it('accepts the WASM -1 sentinel only for a complete valid probe document', async () => {
+    mock.probeExit = -1
+    const result = await engine.probe(request().videoFile)
+    expect(result.metadata.hasVideo).toBe(true)
+    expect(result.metadata.duration).toBe(2)
+    expect(mock.files.size).toBe(0)
+  })
+
+  it('rejects the WASM -1 sentinel with malformed or empty metadata', async () => {
+    mock.probeExit = -1
+    for (const document of ['not-json', '{"streams":[],"format":{}}', '{"error":{"code":-1},"streams":[{}],"format":{"format_name":"mp4"}}']) {
+      mock.probeDocument = document
+      await expect(engine.probe(request().videoFile)).rejects.toMatchObject({ code: 'CORRUPTED_MEDIA' })
+      expect(mock.files.size).toBe(0)
+    }
   })
 
   it('rejects a failed probe and removes its temporary files', async () => {

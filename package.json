@@ -7,7 +7,8 @@
     "dev": "vite",
     "build": "tsc -b && vite build",
     "preview": "vite preview",
-    "test:media": "vitest run --globals tests/media-operations.test.ts tests/add-audio-adapter.test.ts && node --test tests/add-audio-native.test.ts"
+    "test:media": "vitest run --globals tests/media-operations.test.ts tests/add-audio-adapter.test.ts && node --test tests/add-audio-native.test.ts",
+    "test:browser-media": "node tests/browser-add-audio-smoke.mjs"
   },
   "dependencies": {
     "@ffmpeg/ffmpeg": "^0.12.15",

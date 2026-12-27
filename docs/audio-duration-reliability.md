@@ -34,5 +34,42 @@ The native command tests require local FFmpeg and FFprobe with H.264 encoding;
 they generate disposable color clips and oscillator test signals only. They
 verify frame count, video/container/audio durations, and silence vs repeating
 audio near the cut. Native execution validates the exact argument builder,
-not the browser WASM runtime. The browser download/codec/device path must still
-be tested separately; no existing media or remote rendering was used.
+not by itself the browser WASM runtime. No existing media or remote rendering was used.
+
+## Actual browser verification
+
+The native test was not sufficient to reproduce a real WASM core behavior:
+the current single-threaded FFmpeg core returned its default `-1` from
+FFprobe while successfully creating the complete JSON document. The adapter
+now accepts that sentinel only if a new valid probe document exists; other
+nonzero status codes, corrupt JSON, empty streams, and invalid formats are
+rejected. Both file-selection steps expose a visible, accessible error and
+metadata-reading status rather than silently remaining on the same screen.
+
+Verified in headless Google Chrome on Windows with GPU disabled, using a
+fresh isolated profile and a local **production-build** Vite preview.
+The normally requested FFmpeg core JavaScript/WASM resources returned HTTP
+200. Invalid synthetic MP4 and WAV files produced visible error alerts and
+the user could retry. Four successful UI exports were downloaded and probed:
+
+| Case | Video | Frames | Container/AAC | Final audio RMS |
+| --- | --- | --- | --- | --- |
+| Short audio, trim | 2.000s | 60/60 | 2.020s | 0 (silence) |
+| Long audio, keep | 2.000s | 60/60 | 2.020s | 0.088 |
+| Short audio, loop | 2.000s | 60/60 | 2.020s | 0.088 |
+| Mix with short original, loop | 2.000s | 60/60 | 2.020s | 0.088 |
+
+The small 20ms audio/container excess is AAC framing; the video itself and
+all 60 frames are intact. This confirms the actual browser processing and
+download path for these H.264/AAC test clips, not every format, long-file
+performance, chosen-folder writing, or fully offline initialization.
+
+To rerun the optional browser regression, start the app via `npm run dev`
+or `npm run build` then `npm run preview`, using a loopback address.
+Run `npm run test:browser-media` separately with local FFmpeg and FFprobe
+installed. Set `VIDEDIT_TEST_URL` to the loopback URL (default
+`http://127.0.0.1:5173/`), `VIDEDIT_CHROMIUM` to an installed Chrome/Chromium
+executable if needed, and `VIDEDIT_TEST_DIR` to a writable folder if you
+want to retain a new isolated profile, screenshots, synthetic MP4s and
+JSON evidence. If no retention folder is set, a disposable temporary
+directory is used. The browser does not reuse any normal login/profile.
