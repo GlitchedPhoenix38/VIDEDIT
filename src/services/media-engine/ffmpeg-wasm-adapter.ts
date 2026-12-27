@@ -18,6 +18,7 @@ import type {
   CheckVideoCompatibilityRequest,
   VideoCompatibilityCheck,
 } from '../../entities/media'
+import { buildAddAudioCommand } from './add-audio-command'
 
 const FFMPEG_CORE_URL = 'https://unpkg.com/@ffmpeg/core@0.12.6/dist/umd/ffmpeg-core.js'
 
@@ -112,26 +113,25 @@ class FFmpegWasmEngine implements MediaEngine {
   async probe(file: File): Promise<ProbeResult> {
     await this.ensureInitialized()
 
-    const inputName = `input_${Date.now()}${this.getExtension(file.name)}`
-    const outputName = `probe_${Date.now()}.json`
+    const tempId = `${Date.now()}_${Math.random().toString(36).slice(2)}`
+    const inputName = `input_${tempId}${this.getExtension(file.name)}`
+    const outputName = `probe_${tempId}.json`
+    const ffmpeg = this.ffmpeg
 
     try {
       const { fetchFile } = await import('@ffmpeg/util')
-      await this.ffmpeg.writeFile(inputName, await fetchFile(file))
+      await ffmpeg.writeFile(inputName, await fetchFile(file))
 
-      await this.ffmpeg.ffprobe([
+      const exitCode = await ffmpeg.ffprobe([
         '-v', 'error',
         '-i', inputName,
         '-show_streams',
         '-show_format',
         '-print_format', 'json',
-        outputName
+        '-o', outputName,
       ])
-
-      const probeData = JSON.parse(await this.ffmpeg.readFile(outputName, 'utf8'))
-
-      await this.ffmpeg.deleteFile(inputName)
-      await this.ffmpeg.deleteFile(outputName)
+      if (exitCode !== 0) throw new Error(`FFprobe exited with code ${exitCode}`)
+      const probeData = JSON.parse(await ffmpeg.readFile(outputName, 'utf8'))
 
       const format = probeData.format
       const streams = probeData.streams.map(this.mapStream.bind(this))
@@ -155,6 +155,10 @@ class FFmpegWasmEngine implements MediaEngine {
       return { metadata }
     } catch (error) {
       throw this.createError('CORRUPTED_MEDIA', 'Failed to probe media file', String(error))
+    } finally {
+      for (const fileName of [inputName, outputName]) {
+        try { await ffmpeg.deleteFile(fileName) } catch { /* Not created, or worker terminated. */ }
+      }
     }
   }
 
@@ -547,105 +551,51 @@ class FFmpegWasmEngine implements MediaEngine {
   async addAudioToVideo(request: AddAudioToVideoRequest, onProgress: (progress: ProcessingProgress) => void, signal: AbortSignal): Promise<AddAudioToVideoResult> {
     await this.ensureInitialized()
 
-    const videoExt = this.getExtension(request.videoFile.name)
-    const audioExt = this.getExtension(request.audioFile.name)
-    const videoInputName = `video_${Date.now()}${videoExt}`
-    const audioInputName = `audio_${Date.now()}${audioExt}`
-    const outputName = `output_${Date.now()}.mp4`
-
+    const tempId = `${Date.now()}_${Math.random().toString(36).slice(2)}`
+    const videoInputName = `video_${tempId}${this.getExtension(request.videoFile.name)}`
+    const audioInputName = `audio_${tempId}${this.getExtension(request.audioFile.name)}`
+    const outputName = `output_${tempId}.mp4`
+    const ffmpeg = this.ffmpeg
     const startTime = Date.now()
+    const progressHandler = ({ progress: ratio }: { progress: number; time: number }) => {
+      if (signal.aborted) return
+      const elapsed = Date.now() - startTime
+      onProgress({
+        phase: 'processing',
+        progress: Math.max(0, Math.min(0.99, ratio)),
+        currentOperation: 'Adding audio to video...',
+        elapsedMs: elapsed,
+        estimatedRemainingMs: ratio > 0 ? Math.round(elapsed / ratio - elapsed) : undefined,
+      })
+    }
+    let subscribed = false
 
     try {
+      if (signal.aborted) throw this.createError('CANCELLED', 'Operation cancelled')
       const { fetchFile } = await import('@ffmpeg/util')
-      await this.ffmpeg.writeFile(videoInputName, await fetchFile(request.videoFile))
-      await this.ffmpeg.writeFile(audioInputName, await fetchFile(request.audioFile))
+      await ffmpeg.writeFile(videoInputName, await fetchFile(request.videoFile))
+      await ffmpeg.writeFile(audioInputName, await fetchFile(request.audioFile))
 
-      const videoProbe = await this.probe(request.videoFile)
-      const hasOriginalAudio = videoProbe.metadata.hasAudio
+      const { metadata } = await this.probe(request.videoFile)
+      if (signal.aborted) throw this.createError('CANCELLED', 'Operation cancelled')
+      const args = buildAddAudioCommand({
+        ...request,
+        videoInput: videoInputName,
+        audioInput: audioInputName,
+        output: outputName,
+        hasOriginalAudio: metadata.hasAudio,
+      })
+      ffmpeg.on('progress', progressHandler)
+      subscribed = true
 
-      let filterComplex = ''
-      const args = ['-v', 'progress']
+      const exitCode = await ffmpeg.exec(args)
+      if (signal.aborted) throw this.createError('CANCELLED', 'Operation cancelled')
+      if (exitCode !== 0) throw new Error(`FFmpeg exited with code ${exitCode}`)
 
-      if (request.mode === 'replace' || !hasOriginalAudio) {
-        // Replace original audio with new audio
-        // Determine if we need to loop the audio input
-        const shouldLoop = request.audioDurationBehavior === 'loop'
-        const shouldTrim = request.audioDurationBehavior === 'trim'
-        
-        if (shouldLoop) {
-          // Loop the audio input infinitely, stop at video duration with -shortest
-          args.push('-v', 'progress', '-i', videoInputName, '-stream_loop', '-1', '-i', audioInputName)
-          filterComplex = '[1:a]volume=' + request.newAudioVolume + '[newaudio]'
-          args.push('-filter_complex', filterComplex)
-          args.push('-map', '0:v', '-map', '[newaudio]', '-c:v', 'copy', '-c:a', 'aac', '-b:a', '192k', '-shortest')
-        } else {
-          args.push('-i', videoInputName, '-i', audioInputName)
-          filterComplex = '[1:a]volume=' + request.newAudioVolume + '[newaudio]'
-          args.push('-filter_complex', filterComplex)
-          args.push('-map', '0:v', '-map', '[newaudio]', '-c:v', 'copy', '-c:a', 'aac', '-b:a', '192k')
-          
-          if (shouldTrim) {
-            args.push('-shortest')
-          }
-        }
-      } else {
-        // Mix original audio with new audio
-        const shouldLoop = request.audioDurationBehavior === 'loop'
-        const shouldTrim = request.audioDurationBehavior === 'trim'
-        
-        if (shouldLoop) {
-          // Loop the new audio input infinitely, mix with original audio, stop at video duration
-          args.push('-v', 'progress', '-i', videoInputName, '-stream_loop', '-1', '-i', audioInputName)
-          filterComplex = '[0:a]volume=' + request.originalAudioVolume + '[origaudio];[1:a]volume=' + request.newAudioVolume + '[newaudio];[origaudio][newaudio]amix=inputs=2:duration=first:dropout_transition=0[mixed]'
-          args.push('-filter_complex', filterComplex)
-          args.push('-map', '0:v', '-map', '[mixed]', '-c:v', 'copy', '-c:a', 'aac', '-b:a', '192k', '-shortest')
-        } else {
-          args.push('-i', videoInputName, '-i', audioInputName)
-          filterComplex = '[0:a]volume=' + request.originalAudioVolume + '[origaudio];[1:a]volume=' + request.newAudioVolume + '[newaudio];[origaudio][newaudio]amix=inputs=2:duration=first:dropout_transition=0[mixed]'
-          args.push('-filter_complex', filterComplex)
-          args.push('-map', '0:v', '-map', '[mixed]', '-c:v', 'copy', '-c:a', 'aac', '-b:a', '192k')
-          
-          if (shouldTrim) {
-            args.push('-shortest')
-          }
-        }
-      }
-
-      // Handle duration behavior for non-loop cases
-      // keep-video means video duration is preserved, audio stops when it ends
-      // This is the default behavior without -shortest
-      // (no additional args needed)
-
-      args.push(outputName)
-
-      const progressHandler = ({ progress: ratio }: { progress: number; time: number }) => {
-        if (signal.aborted) return
-        const elapsed = Date.now() - startTime
-        onProgress({
-          phase: 'processing',
-          progress: Math.min(0.99, ratio),
-          currentOperation: 'Adding audio to video...',
-          elapsedMs: elapsed,
-          estimatedRemainingMs: ratio > 0 ? Math.round(elapsed / ratio - elapsed) : undefined,
-        })
-      }
-
-      this.ffmpeg.on('progress', progressHandler)
-
-      await this.ffmpeg.exec(args)
-
-      this.ffmpeg.off('progress', progressHandler)
-
-      if (signal.aborted) {
-        throw this.createError('CANCELLED', 'Operation cancelled')
-      }
-
-      const outputData = await this.ffmpeg.readFile(outputName)
+      const outputData = await ffmpeg.readFile(outputName)
+      if (signal.aborted) throw this.createError('CANCELLED', 'Operation cancelled')
       const outputFile = new File([outputData], request.outputFilename, { type: 'video/mp4' })
-
-      await this.ffmpeg.deleteFile(videoInputName)
-      await this.ffmpeg.deleteFile(audioInputName)
-      await this.ffmpeg.deleteFile(outputName)
+      if (outputFile.size === 0) throw new Error('FFmpeg returned an empty output')
 
       onProgress({
         phase: 'completed',
@@ -656,14 +606,17 @@ class FFmpegWasmEngine implements MediaEngine {
 
       return {
         outputFile,
-        duration: 0,
+        duration: metadata.videoStreams[0]?.duration ?? metadata.duration,
         size: outputFile.size,
       }
     } catch (error) {
-      if (signal.aborted) {
-        throw this.createError('CANCELLED', 'Operation cancelled')
-      }
+      if (signal.aborted) throw this.createError('CANCELLED', 'Operation cancelled')
       throw this.createError('PROCESSING_FAILED', 'Add audio to video failed', String(error))
+    } finally {
+      if (subscribed) ffmpeg.off('progress', progressHandler)
+      for (const fileName of [videoInputName, audioInputName, outputName]) {
+        try { await ffmpeg.deleteFile(fileName) } catch { /* Not created, or worker terminated. */ }
+      }
     }
   }
 }

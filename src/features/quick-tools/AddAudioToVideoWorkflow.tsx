@@ -1,5 +1,6 @@
 import { useState, useCallback, useRef, useEffect } from 'react'
 import type { MediaMetadata, AddAudioToVideoRequest, AddAudioToVideoResult, ProcessingProgress, ProcessingPhase } from '../../entities/media'
+import { compareMediaDurations } from '../../entities/media/duration'
 import type { UseCaseResult } from './use-cases'
 import { createAddAudioToVideoUseCase } from './use-cases'
 import { createMediaEngine } from '../../services'
@@ -55,7 +56,7 @@ export function AddAudioToVideoWorkflow({ onClose, onMinimize }: AddAudioToVideo
   const [resultFile, setResultFile] = useState<File | null>(null)
   const [isInitialized, setIsInitialized] = useState(false)
   const [initError, setInitError] = useState<string | null>(null)
-  const [durationMismatch, setDurationMismatch] = useState<'shorter' | 'longer' | 'equal' | null>(null)
+  const durationMismatch = compareMediaDurations(videoMetadata?.duration, audioMetadata?.duration)
 
   const abortControllerRef = useRef<AbortController | null>(null)
   const useCaseRef = useRef<ReturnType<typeof createAddAudioToVideoUseCase> | null>(null)
@@ -122,9 +123,12 @@ export function AddAudioToVideoWorkflow({ onClose, onMinimize }: AddAudioToVideo
 
     const result = await useCaseRef.current.probeAudio(file)
     if (result.success) {
-      setAudioMetadata(result.data!.metadata)
+      const metadata = result.data!.metadata
+      setAudioMetadata(metadata)
+      if (compareMediaDurations(videoMetadata.duration, metadata.duration) !== 'shorter') {
+        setAudioDurationBehavior(current => current === 'loop' ? 'trim' : current)
+      }
       setStep('configure')
-      updateDurationMismatch()
       onProgress({ phase: 'idle', progress: 0, currentOperation: '', elapsedMs: 0 })
     } else {
       setError(result.error?.message || 'Failed to read audio file')
@@ -132,18 +136,6 @@ export function AddAudioToVideoWorkflow({ onClose, onMinimize }: AddAudioToVideo
     }
   }, [videoMetadata, onProgress])
 
-  const updateDurationMismatch = useCallback(() => {
-    if (!videoMetadata || !audioMetadata) return
-    const videoDur = videoMetadata.duration
-    const audioDur = audioMetadata.duration
-    if (Math.abs(videoDur - audioDur) < 0.1) {
-      setDurationMismatch('equal')
-    } else if (audioDur < videoDur) {
-      setDurationMismatch('shorter')
-    } else {
-      setDurationMismatch('longer')
-    }
-  }, [videoMetadata, audioMetadata])
 
   const handleAddAudio = useCallback(async () => {
     if (!videoFile || !audioFile || !useCaseRef.current || !isInitialized) return
@@ -236,8 +228,8 @@ export function AddAudioToVideoWorkflow({ onClose, onMinimize }: AddAudioToVideo
 
   const getDurationBehaviorOptions = () => {
     const options: { value: 'trim' | 'loop' | 'keep-video'; label: string; description: string }[] = [
-      { value: 'trim', label: 'Trim to video length', description: 'Audio will be cut to match video duration' },
-      { value: 'keep-video', label: 'Keep video length', description: 'Video duration preserved, audio stops when it ends' },
+      { value: 'trim', label: 'Trim to video length', description: 'Audio is trimmed at the last video frame; shorter audio leaves silence' },
+      { value: 'keep-video', label: 'Keep video length', description: 'Keep the full video. After short audio ends, the remaining video is silent unless original audio is mixed' },
     ]
     if (durationMismatch === 'shorter') {
       options.push({ value: 'loop', label: 'Loop audio', description: 'Audio will repeat to fill video duration' })
